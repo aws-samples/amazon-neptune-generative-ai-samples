@@ -57,6 +57,9 @@ class CogneeBackend(MemoryBackend):
         import pathlib
         from cognee import config
 
+        # Registers the `neptune_analytics` providers; they moved out of cognee core in 1.6.12.
+        from cognee_community_hybrid_adapter_neptune import register  # noqa: F401
+
         # Set storage paths for Cognee's internal databases (SQLite, LanceDB, Kuzu).
         # Defaults to .data_storage/ and .cognee_system/ in the project directory.
         project_dir = pathlib.Path(__file__).parent.parent.resolve()
@@ -146,30 +149,51 @@ class GraphitiBackend(MemoryBackend):
 
         from frameworks.graphiti_neptune import GraphitiDemo
         self._demo = GraphitiDemo("")
+        self._indices_ready = False
+
+    async def _ensure_indices(self):
+        """Create the OpenSearch indexes Graphiti needs before the first read or write.
+
+        Graphiti's Neptune driver queries these indexes during add and search, and it
+        does not create them on its own. Creating them takes about a minute, so this
+        checks first and only builds the ones that are missing.
+        """
+        if self._indices_ready:
+            return
+        from graphiti_core.driver.neptune_driver import aoss_indices
+
+        aoss_client = self._demo.driver.aoss_client
+        missing = [
+            i["index_name"] for i in aoss_indices
+            if not aoss_client.indices.exists(index=i["index_name"])
+        ]
+        if missing:
+            await self._demo.client.build_indices_and_constraints()
+        self._indices_ready = True
+
+    @staticmethod
+    def _run(coro):
+        """Run a coroutine from sync code, with or without a running event loop."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(coro)
+        import concurrent.futures
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            return pool.submit(asyncio.run, coro).result()
 
     def search(self, query: str, user_id: str) -> list:
         async def _search():
-            try:
-                results = await self._demo.client.search(query, group_ids=[user_id])
-                return results
-            except Exception as e:
-                if "index_not_found" in str(e):
-                    # First time use — create indexes
-                    await self._demo.client.build_indices_and_constraints()
-                    return []
-                raise
+            await self._ensure_indices()
+            return await self._demo.client.search(query, group_ids=[user_id])
 
-        loop = asyncio.get_event_loop()
-        if loop.is_running():
-            import concurrent.futures
-            with concurrent.futures.ThreadPoolExecutor() as pool:
-                return pool.submit(asyncio.run, _search()).result()
-        return asyncio.run(_search())
+        return self._run(_search())
 
     def add(self, content: str, user_id: str) -> dict:
         from graphiti_core.nodes import EpisodeType
 
         async def _add():
+            await self._ensure_indices()
             await self._demo.client.add_episode(
                 name=f"memory_{datetime.utcnow().isoformat()}",
                 episode_body=content,
@@ -180,12 +204,7 @@ class GraphitiBackend(MemoryBackend):
             )
             return {"status": "added", "user_id": user_id}
 
-        loop = asyncio.get_event_loop()
-        if loop.is_running():
-            import concurrent.futures
-            with concurrent.futures.ThreadPoolExecutor() as pool:
-                return pool.submit(asyncio.run, _add()).result()
-        return asyncio.run(_add())
+        return self._run(_add())
 
 
 BACKENDS = {

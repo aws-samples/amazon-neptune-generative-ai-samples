@@ -5,13 +5,16 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "boto3>=1.39.11",
-    "cognee[neptune,aws]>=1.4.0",
+    "boto3>=1.44.0",
+    # Cognee moved its Neptune adapters out of core after 1.6.11. The community adapter
+    # pins cognee==1.6.17 exactly, so both are pinned together.
+    "cognee[aws]==1.6.17",
+    "cognee-community-hybrid-adapter-neptune==0.1.0",
     "mem0ai[extras]>=1.0.0,<2.0.0",
     "rank-bm25>=0.2.2",
     "opensearch-py>=3.0.0",
     "python-dotenv>=1.2.2",
-    "graphiti_core>=0.19.0",
+    "graphiti-core[neptune]>=1.0.1",
     "streamlit>=1.48.1",
     "strands-agents>=1.5.0",
     "strands-agents-tools>=0.2.4",
@@ -35,7 +38,12 @@ markers = [
 [tool.uv]
 # cognee 1.6.x declares huggingface-hub<1, but transformers>=5.10 (needed for
 # transformers security fixes) requires huggingface-hub>=1.5.
-override-dependencies = ["huggingface-hub>=1.5,<2"]
+override-dependencies = [
+    "huggingface-hub>=1.5,<2",
+    # cognee-community-hybrid-adapter-neptune 0.1.0 pins litellm==1.105.0, which requires
+    # filelock<4 and conflicts with cognee 1.6.17 (filelock>=4.2.1). This replaces that pin.
+    "litellm>=1.105.0",
+]
 # Security floor (not a direct dependency): filelock <=4.2.0 has a high-severity
 # advisory. Newest litellm (1.106.x) declares filelock<4, so the resolver
 # settles on a slightly older litellm (still above its own security fix).

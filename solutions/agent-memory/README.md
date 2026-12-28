@@ -11,7 +11,7 @@ The platform ships with example agent configurations (like a travel assistant) t
 ## Features
 
 - **Configurable agent personas** — Swap agent behavior via config (default generic assistant, travel planner, or your own)
-- **Multi-user memory management** — Separate memory contexts per user
+- **Multi-user memory management** — Separate memory contexts per user (see [User isolation](#user-isolation) for what each framework guarantees)
 - **Multiple memory frameworks** — Mem0, Cognee, and Graphiti with Neptune backends
 - **100% AWS-native** — All LLM, embedding, graph, and vector operations use AWS services (Bedrock, Neptune, OpenSearch). No third-party API keys required.
 - **Multiple interfaces** — Streamlit web UI, Python API, kiro-cli, or Claude Code
@@ -22,7 +22,7 @@ The platform ships with example agent configurations (like a travel assistant) t
 - [uv](https://docs.astral.sh/uv/) package manager
 - AWS account with access to:
   - Amazon Bedrock (Claude Sonnet 4.6 + Titan Embed V2)
-  - Amazon Neptune (Database and/or Analytics, depending on framework)
+  - Amazon Neptune (Database and/or Analytics, depending on framework). Neptune Analytics can be a provisioned graph or a [Graph Session](#using-neptune-graph-sessions)
   - Amazon OpenSearch Serverless (for Graphiti only)
 - AWS credentials configured (env vars, `~/.aws/credentials`, or IAM role)
 
@@ -68,7 +68,7 @@ COGNEE_SKIP_CONNECTION_TEST = true
 
 For Graphiti:
 ```bash
-GRAPHITI_NEPTUNE_ENDPOINT = neptune-db://<your-cluster-endpoint>
+GRAPHITI_NEPTUNE_ENDPOINT = neptune-db://<your-cluster-endpoint>   # or neptune-graph://<your-graph-id>
 GRAPHITI_AOSS_ENDPOINT = <your-opensearch-collection-endpoint>
 ```
 
@@ -199,7 +199,7 @@ All three memory frameworks use **Amazon Bedrock** for LLM inference — no thir
 |-----------|----------|-----------|-----|-----------|
 | **Mem0** | Neptune Analytics | Neptune Analytics | Bedrock (native) | Bedrock Titan Embed V2 |
 | **Cognee** | Neptune Analytics | Neptune Analytics | Bedrock (native) | Bedrock Titan Embed V2 (via litellm) |
-| **Graphiti** | Neptune Database | OpenSearch Serverless | Bedrock (via litellm) | Bedrock Titan Embed V2 |
+| **Graphiti** | Neptune Database or Neptune Analytics | Neptune (embeddings are stored on the graph), plus OpenSearch Serverless for full-text indexes | Bedrock (via litellm) | Bedrock Titan Embed V2 |
 
 ### Neptune Endpoint Formats
 
@@ -219,7 +219,7 @@ All three memory frameworks use **Amazon Bedrock** for LLM inference — no thir
 | `COGNEE_ENDPOINT` | Cognee | Neptune Analytics endpoint (`neptune-graph://<id>`) |
 | `ENABLE_BACKEND_ACCESS_CONTROL` | Cognee | Set to `false` (required for Neptune Analytics) |
 | `COGNEE_SKIP_CONNECTION_TEST` | Cognee | Set to `true` (avoids Bedrock cold start timeouts) |
-| `GRAPHITI_NEPTUNE_ENDPOINT` | Graphiti | Neptune Database endpoint (`neptune-db://<endpoint>`) |
+| `GRAPHITI_NEPTUNE_ENDPOINT` | Graphiti | Neptune Database (`neptune-db://<endpoint>`) or Neptune Analytics (`neptune-graph://<id>`) endpoint |
 | `GRAPHITI_AOSS_ENDPOINT` | Graphiti | OpenSearch Serverless endpoint |
 
 ## Project Structure
@@ -235,9 +235,10 @@ agent-memory/
 │   └── travel_assistant.py  # Travel planning demo with weather tools
 ├── frameworks/              # Memory framework integrations
 │   ├── memory_backend.py    # Unified backend interface (search/add)
+│   ├── telemetry.py         # Opts out of third-party telemetry by default
 │   ├── mem0_neptune.py      # Mem0 with Neptune Analytics + Bedrock
 │   ├── cognee_neptune.py    # Cognee with Neptune Analytics + Bedrock
-│   └── graphiti_neptune.py  # Graphiti with Neptune DB + AOSS + Bedrock
+│   └── graphiti_neptune.py  # Graphiti with Neptune + AOSS + Bedrock
 ├── tools/                   # Agent tools and capabilities
 │   ├── memory_tool.py       # Strands memory agent (for Streamlit/Python)
 │   ├── weather_agent.py     # Weather lookups via NWS API
@@ -266,9 +267,9 @@ uv run pytest tests/ -m integration
 ### Mem0
 - Combines vector similarity search with graph relationships (entity extraction + relationship edges)
 - Uses Neptune Analytics as a unified graph + vector store
-- Supports user-specific memory contexts with per-user isolation
+- Keeps each user's memories apart with a `user_id` filter (one shared graph)
 - Bedrock-native for both LLM and embedding operations
-- Pinned to Mem0 1.x which retains `graph_store` support (removed in 2.x)
+- Pinned to Mem0 1.x, which retains the Neptune `graph_store`. Mem0 2.x removed it and keeps only the Neptune Analytics vector store, so do not upgrade to 2.x
 
 ### Cognee
 - Builds rich semantic knowledge graphs from conversational data (typed entities + relationship edges)
@@ -276,21 +277,107 @@ uv run pytest tests/ -m integration
 - LLM-powered entity/relationship extraction during ingestion
 - Native Bedrock integration for LLM (Cognee 1.4+), embeddings via Bedrock Titan through litellm
 - Slower ingestion but richer graph structure for complex reasoning
+- Pinned to `cognee==1.6.17` plus the `cognee-community-hybrid-adapter-neptune` package. Cognee moved its Neptune
+  adapters out of core after 1.6.11, and the adapter pins that exact Cognee version. `frameworks` imports the adapter's
+  `register` module so the `neptune_analytics` provider is available
+- **Does not separate users on Neptune Analytics.** Cognee's dataset names do not isolate users when
+  `ENABLE_BACKEND_ACCESS_CONTROL=false`, which Neptune Analytics requires. A search for one user can return another
+  user's text. Give each user their own graph (see [User isolation](#user-isolation)) or do not use Cognee for multi-user data
 
 ### Graphiti
 - Temporal knowledge graphs with evolving entity relationships
-- Uses Neptune Database for graph storage and OpenSearch Serverless for fulltext search
+- Uses Neptune Database or Neptune Analytics for graph storage (`neptune-db://` or `neptune-graph://` endpoint) and
+  OpenSearch Serverless for full-text search indexes
 - Bedrock LLM via litellm (native SigV4 auth, no tokens or OpenAI-compatible endpoints)
 - Custom `BedrockEmbedder` for Titan Embed V2 (no OpenAI dependency)
-- Indexes auto-created on first use
+- Keeps users apart with a `group_id` per user
+- The OpenSearch indexes are created on first use. The first add on an empty collection takes about a minute
 
-> **Note:** The Graphiti Neptune driver (v0.29.x) has several known bugs that this project patches at runtime:
-> the `_database` attribute is uninitialized, query parameters aren't filtered for unreferenced/None values,
-> and a nested `params` kwarg isn't flattened before reaching Neptune's openCypher API. Upstream fixes exist
-> as open PRs ([#1568](https://github.com/getzep/graphiti/pull/1568),
-> [#1539](https://github.com/getzep/graphiti/pull/1539)) but have not yet been merged.
-> Additionally, vector similarity search fetches all entity embeddings from the graph and computes
-> cosine similarity in Python rather than using AOSS kNN — this limits scalability to a few thousand entities.
+> **Notes on graphiti-core 1.x:**
+> - Graphiti 1.x configures its LLM through an `LLMRuntime`. `frameworks/graphiti_neptune.py` wraps the litellm client
+>   in one.
+> - The project still patches the Neptune driver's `execute_query` to flatten a nested `params` argument and to drop
+>   unreferenced or `None` parameters before they reach the openCypher API.
+> - Vector similarity search fetches the candidate embeddings from the graph and computes cosine similarity in Python
+>   (with a 0.6 cutoff), rather than using an OpenSearch vector index. This limits scalability to a few thousand
+>   entities, and short or loosely worded queries can return nothing.
+> - In the version tested (1.0.1) only community nodes were written to OpenSearch, so the full-text indexes stay
+>   empty for entities, edges and episodes. OpenSearch is still required, because the search code queries those indexes.
+
+## User isolation
+
+| Framework | How users are kept apart in one graph | Isolation level |
+|-----------|---------------------------------------|-----------------|
+| **Mem0** | `user_id` filter on every query | Application filter. Tested: one user's search returned only that user's memories |
+| **Graphiti** | `group_id` on every node and edge | Application filter. Tested: a search for another user's text returned nothing |
+| **Cognee** | Dataset name | **Not isolated on Neptune Analytics.** Tested: results for either user contained both users' text |
+
+A filter inside one graph only works if every code path applies it. For a stronger boundary, give each user their own
+Neptune Analytics graph. IAM policies can then allow a user's role to reach only that graph's ARN, and Cognee's lack
+of dataset isolation stops mattering. Neptune Analytics Graph Sessions make this affordable, because an idle session
+costs only storage.
+
+This project reads one endpoint per framework from the environment, so serving a graph per user needs a small user-to-graph
+mapping in your application (create or look up the user's graph, then build the backend with that endpoint).
+That mapping is not included. The IAM-per-graph boundary has not been tested here.
+
+## Using Neptune Graph Sessions
+
+[Neptune Graph Sessions](https://docs.aws.amazon.com/neptune-analytics/latest/userguide/graph-sessions.html) are Neptune
+Analytics graphs whose compute runs only while the session is working. Mem0, Cognee and Graphiti all ran against a session
+in testing, with the `neptune-graph://<graph-id>` endpoint and no code change.
+
+Create a session with boto3 1.44.0 or later (older versions, and older AWS CLI releases, do not support the compute
+configuration). The vector dimension must match the embedding model (1024 for Titan Embed V2):
+
+```python
+import boto3
+
+neptune = boto3.client("neptune-graph")
+graph = neptune.create_graph(
+    graphName="agent-memory-alice",
+    computeConfiguration={"graphSession": {"minMemory": 4}},
+    vectorSearchConfiguration={"dimension": 1024},
+    publicConnectivity=False,  # True lets you connect from a laptop; use a private endpoint in production
+    deletionProtection=False,
+)
+print(f"neptune-graph://{graph['id']}")
+```
+
+Things to know:
+- **Idle behavior.** A session stops after 15 minutes with no traffic and resumes on the next query. In testing, the
+  first query after an idle stop took about 7 to 9 seconds. `GetGraph` keeps reporting `AVAILABLE` while compute is
+  stopped. Keep client read timeouts above 10 seconds, or retry the first query.
+- **Do not call `StopGraph`.** After an explicit stop, queries fail with `ServiceUnavailableException` instead of
+  resuming, and only `StartGraph` (about 30 seconds) recovers the session. Let the automatic idle stop do the work.
+- **Cost.** Compute is billed per s-NCU-hour while running (about $0.062 per hour in us-east-1 in December 2026, so
+  about $0.25 per hour for a 4 s-NCU session) plus storage. Check current pricing.
+- **No snapshots.** `CreateGraphSnapshot` is not supported on sessions. To back one up, convert it with `UpdateGraph`
+  (`computeConfiguration` with `provisionedGraph`), take a snapshot, and restore it with `RestoreGraphFromSnapshot` and
+  `graphSession`. The conversion takes a few minutes and the graph bills at the provisioned rate while it is provisioned.
+- **Limits.** Defaults are 25 sessions and 10 active sessions per Region, and no read replicas. Sessions are available in a subset of Regions.
+- **Graphiti.** It still needs an OpenSearch Serverless collection even on a session.
+
+## Telemetry
+
+Several of the libraries this project uses can send anonymous usage data to third parties. This project turns that
+off by default. `frameworks/telemetry.py` sets the following environment variables before any of the libraries are
+imported, and `.streamlit/config.toml` turns off Streamlit's usage statistics:
+
+| Library | Variable | Value set |
+|---------|----------|-----------|
+| Cognee | `TELEMETRY_DISABLED` | `1` |
+| dlt (used by Cognee) | `RUNTIME__DLTHUB_TELEMETRY` | `false` |
+| Mem0 | `MEM0_TELEMETRY` | `False` |
+| Graphiti | `GRAPHITI_TELEMETRY_ENABLED` | `false` |
+| Hugging Face Hub and transformers | `HF_HUB_DISABLE_TELEMETRY` | `1` |
+| Streamlit | `STREAMLIT_BROWSER_GATHER_USAGE_STATS` | `false` |
+| Cross-tool convention | `DO_NOT_TRACK` | `1` |
+
+A variable that you have already set is left alone, so you can opt back in to any of them. Importing `frameworks`
+applies the opt-outs. If you write code that imports `mem0`, `cognee` or `graphiti_core` without importing `frameworks`
+first, set these variables yourself. Without the opt-out, Cognee posts usage events to a Cognee-operated endpoint, and Mem0 and
+Graphiti send events to PostHog.
 
 ## License
 

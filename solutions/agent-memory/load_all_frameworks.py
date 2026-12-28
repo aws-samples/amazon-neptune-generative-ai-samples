@@ -23,15 +23,15 @@ async def main():
     cognee = await load_cognee(user_id)
 
     print("********************* Mem0 Search *********************")
-    resp = mem0.client.search("What information do you know about me?", filters={"user_id": user_id})
+    resp = mem0.client.search("What information do you know about me?", user_id=user_id)
     print(resp)
 
     print("********************* Graphiti Search *********************")
-    resp = graphiti.client.search("What information do you know about me?", group_ids=[user_id])
+    resp = await graphiti.client.search("What information do you know about me?", group_ids=[user_id])
     print(resp)
 
     print("********************* Cognee Search *********************")
-    resp = cognee.search("What information do you know about me?", user_id=user_id)
+    resp = await cognee.search("What information do you know about me?", user_id=user_id)
     print(resp)
 
     logger.info("Data Load Complete")
@@ -61,8 +61,9 @@ async def load_graphiti(user_id):
                 source=EpisodeType.message,
                 source_description=f'Msg_{index}_{msg["role"]}',
                 reference_time=datetime.utcnow(),
+                group_id=user_id,
         )
-    await graphiti.client.build_communities()
+    await graphiti.client.build_communities(group_ids=[user_id])
     logger.info("Graphiti load complete")
     return graphiti
 

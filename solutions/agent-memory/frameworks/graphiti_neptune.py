@@ -11,9 +11,10 @@ from pydantic import BaseModel
 from graphiti_core import Graphiti
 from graphiti_core.driver.neptune_driver import NeptuneDriver
 from graphiti_core.embedder.client import EmbedderClient
-from graphiti_core.llm_client.client import LLMClient, get_extraction_language_instruction
+from graphiti_core.llm_client.client import LLMClient
 from graphiti_core.llm_client.config import DEFAULT_MAX_TOKENS, LLMConfig, ModelSize
 from graphiti_core.llm_client.errors import RateLimitError
+from graphiti_core.utils.maintenance.graph_data_operations import clear_data
 
 load_dotenv()
 
@@ -48,10 +49,11 @@ def _parse_endpoint(endpoint: str) -> str:
 # This patch strips unreferenced and None-valued params after sanitization.
 import re as _re
 
-_original_run_query = NeptuneDriver._run_query
+_original_execute_query = NeptuneDriver.execute_query
 
 
-def _patched_run_query(self, cypher_query_, params):
+async def _patched_execute_query(self, cypher_query_, **kwargs):
+    params = dict(kwargs)
     # Handle nested 'params' dict: search_utils.py passes params=filter_params as a kwarg,
     # which creates {'params': {'group_ids': [...]}, 'search_vector': [...], ...}.
     # Flatten by merging the nested 'params' dict into the top level.
@@ -73,7 +75,7 @@ def _patched_run_query(self, cypher_query_, params):
     return result, None, None
 
 
-NeptuneDriver._run_query = _patched_run_query
+NeptuneDriver.execute_query = _patched_execute_query
 
 
 class LiteLLMClient(LLMClient):
@@ -88,13 +90,12 @@ class LiteLLMClient(LLMClient):
     def __init__(
         self,
         config: LLMConfig | None = None,
-        cache: bool = False,
         max_tokens: int = 16384,
-        structured_output_mode: StructuredOutputMode = 'json_object',
+        structured_output_mode: StructuredOutputMode = 'json_schema',
     ):
         if config is None:
             config = LLMConfig()
-        super().__init__(config, cache)
+        super().__init__(config)
         self.max_tokens = max_tokens
         self.structured_output_mode = structured_output_mode
 
@@ -104,6 +105,8 @@ class LiteLLMClient(LLMClient):
         response_model: type[BaseModel] | None = None,
         max_tokens: int = DEFAULT_MAX_TOKENS,
         model_size: ModelSize = ModelSize.medium,
+        *,
+        model: str | None = None,
     ) -> dict[str, Any]:
         import litellm
 
@@ -116,7 +119,8 @@ class LiteLLMClient(LLMClient):
                 litellm_messages.append({'role': 'system', 'content': m.content})
 
         # Use bedrock/ prefix for litellm routing
-        model = f"bedrock/{self.model}" if not self.model.startswith("bedrock/") else self.model
+        model = model or self.model
+        model = f"bedrock/{model}" if not model.startswith("bedrock/") else model
 
         kwargs: dict[str, Any] = {
             'model': model,
@@ -127,12 +131,20 @@ class LiteLLMClient(LLMClient):
 
         # Request JSON output
         if response_model is not None:
-            kwargs['response_format'] = {'type': 'json_object'}
-            # Inject schema into prompt for guidance
-            serialized_model = json.dumps(response_model.model_json_schema())
-            litellm_messages[-1]['content'] += (
-                f'\n\nRespond with a JSON object in the following format:\n\n{serialized_model}'
-            )
+            # graphiti-core's base generate_response already appends the schema to the prompt.
+            if self.structured_output_mode == 'json_schema':
+                # Bedrock structured output. With json_object the model sometimes echoed the
+                # schema back as its answer (for example for community descriptions).
+                kwargs['response_format'] = {
+                    'type': 'json_schema',
+                    'json_schema': {
+                        'name': response_model.__name__,
+                        'schema': response_model.model_json_schema(),
+                        'strict': True,
+                    },
+                }
+            else:
+                kwargs['response_format'] = {'type': 'json_object'}
 
         try:
             response = await litellm.acompletion(**kwargs)
@@ -153,43 +165,6 @@ class LiteLLMClient(LLMClient):
                 raise RateLimitError from e
             logger.error(f'Error in generating LLM response: {e}')
             raise
-
-    async def generate_response(
-        self,
-        messages: list,
-        response_model: type[BaseModel] | None = None,
-        max_tokens: int | None = None,
-        model_size: ModelSize = ModelSize.medium,
-        group_id: str | None = None,
-        prompt_name: str | None = None,
-        *,
-        attribute_extraction: bool = False,
-    ) -> dict[str, typing.Any]:
-        self._apply_attribute_extraction_preamble(messages, attribute_extraction)
-        if max_tokens is None:
-            max_tokens = self.max_tokens
-
-        # Add multilingual extraction instructions
-        messages[0].content += get_extraction_language_instruction(group_id)
-
-        with self.tracer.start_span('llm.generate') as span:
-            attributes = {
-                'llm.provider': 'bedrock',
-                'model.size': model_size.value,
-                'max_tokens': max_tokens,
-            }
-            if prompt_name:
-                attributes['prompt.name'] = prompt_name
-            span.add_attributes(attributes)
-
-            try:
-                return await self._generate_response_with_retry(
-                    messages, response_model, max_tokens=max_tokens, model_size=model_size
-                )
-            except Exception as e:
-                span.set_status('error', str(e))
-                span.record_exception(e)
-                raise
 
 
 class BedrockEmbedder(EmbedderClient):
@@ -214,6 +189,11 @@ class BedrockEmbedder(EmbedderClient):
             text = input_data[0] if input_data else ""
         else:
             text = str(input_data)
+
+        # Titan rejects empty input. Graphiti can embed an empty name, for example for a
+        # community whose summary came back empty, so send a single space instead.
+        if not text.strip():
+            text = " "
 
         body = json.dumps({
             "inputText": text,
@@ -274,7 +254,7 @@ class GraphitiDemo:
         )
         # Increase AOSS timeout to handle serverless cold starts (default is 10s)
         self.driver.aoss_client.transport.kwargs['timeout'] = 30
-        # Workaround: graphiti_core 0.29.x expects _database on all drivers
+        # Workaround: graphiti_core expects _database on all drivers
         # but NeptuneDriver doesn't set it. Default to empty string.
         if not hasattr(self.driver, '_database'):
             self.driver._database = ""
@@ -287,7 +267,7 @@ class GraphitiDemo:
         )
         llm_client = LiteLLMClient(
             config=llm_config,
-            structured_output_mode="json_object",
+            structured_output_mode="json_schema",
         )
 
         # Use Bedrock Titan for embeddings
@@ -303,9 +283,15 @@ class GraphitiDemo:
             config=llm_config,
         )
 
+        # graphiti-core 1.x takes an LLMRuntime instead of an llm_client.
+        from graphiti_core.llm_client import LLMRuntime, LLMTransport
+
+        transport = LLMTransport(llm_client, models=[BEDROCK_MODEL_ID])
+        llm_runtime = LLMRuntime(model=transport.model(BEDROCK_MODEL_ID))
+
         self.client = Graphiti(
             graph_driver=self.driver,
-            llm_client=llm_client,
+            llm_runtime=llm_runtime,
             embedder=embedder,
             cross_encoder=cross_encoder,
         )
@@ -313,5 +299,5 @@ class GraphitiDemo:
 
     async def reset(self):
         await self.driver.delete_aoss_indices()
-        await self.driver._delete_all_data()
+        await clear_data(self.driver)
         await self.client.build_indices_and_constraints()

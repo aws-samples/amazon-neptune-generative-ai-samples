@@ -2,6 +2,10 @@ import os
 import pathlib
 from cognee import config, add, cognify, prune, search
 
+# Cognee 1.6.12+ no longer ships the Neptune adapters. Importing register makes the
+# `neptune` and `neptune_analytics` providers available (cognee-community).
+from cognee_community_hybrid_adapter_neptune import register  # noqa: F401
+
 from dotenv import load_dotenv
 
 # load environment variables from file .env
@@ -67,6 +71,17 @@ class CogneeDemo():
             {
                 "llm_provider": "bedrock",
                 "llm_model": BEDROCK_MODEL_ID,
+            }
+        )
+
+        # Use Bedrock Titan for embeddings through litellm. Without this, Cognee falls back
+        # to its OpenAI default and fails without an OpenAI key.
+        embedding_model = os.getenv("BEDROCK_EMBEDDING_MODEL_ID", "amazon.titan-embed-text-v2:0")
+        config.set_embedding_config(
+            {
+                "embedding_provider": "litellm",
+                "embedding_model": f"bedrock/{embedding_model}",
+                "embedding_dimensions": 1024,
             }
         )
 

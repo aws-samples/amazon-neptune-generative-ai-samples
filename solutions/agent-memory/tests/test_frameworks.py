@@ -221,3 +221,78 @@ class TestStrandsAgentAPI:
             return f"result: {query}"
 
         assert callable(my_test_tool)
+
+
+class TestGraphitiBackendIndices:
+    """GraphitiBackend creates the OpenSearch indexes before the first add or search."""
+
+    def _backend(self, existing):
+        from unittest.mock import AsyncMock, MagicMock
+        from frameworks.memory_backend import GraphitiBackend
+
+        backend = GraphitiBackend.__new__(GraphitiBackend)
+        backend._indices_ready = False
+        backend._demo = MagicMock()
+        backend._demo.driver.aoss_client.indices.exists.side_effect = (
+            lambda index: index in existing
+        )
+        backend._demo.client.build_indices_and_constraints = AsyncMock()
+        return backend
+
+    def test_builds_indices_once_when_missing(self):
+        import asyncio
+
+        backend = self._backend(existing=set())
+        asyncio.run(backend._ensure_indices())
+        asyncio.run(backend._ensure_indices())
+        backend._demo.client.build_indices_and_constraints.assert_awaited_once()
+
+    def test_skips_build_when_indices_exist(self):
+        import asyncio
+        from graphiti_core.driver.neptune_driver import aoss_indices
+
+        backend = self._backend(existing={i["index_name"] for i in aoss_indices})
+        asyncio.run(backend._ensure_indices())
+        backend._demo.client.build_indices_and_constraints.assert_not_awaited()
+
+    def test_run_works_without_and_with_a_running_loop(self):
+        import asyncio
+        from frameworks.memory_backend import GraphitiBackend
+
+        async def value():
+            return 7
+
+        assert GraphitiBackend._run(value()) == 7
+
+        async def inside_loop():
+            return GraphitiBackend._run(value())
+
+        assert asyncio.run(inside_loop()) == 7
+
+
+class TestTelemetryOptOut:
+    """Third-party telemetry is off by default and can be re-enabled explicitly."""
+
+    def test_opt_out_variables_are_set(self):
+        import os
+        import frameworks  # noqa: F401
+        from frameworks.telemetry import TELEMETRY_OPT_OUTS
+
+        for name in TELEMETRY_OPT_OUTS:
+            assert name in os.environ
+
+    def test_explicit_opt_in_is_kept(self, monkeypatch):
+        import os
+        from frameworks.telemetry import disable_third_party_telemetry
+
+        monkeypatch.setenv("MEM0_TELEMETRY", "True")
+        disable_third_party_telemetry()
+        assert os.environ["MEM0_TELEMETRY"] == "True"
+
+    def test_missing_variable_is_set(self, monkeypatch):
+        import os
+        from frameworks.telemetry import disable_third_party_telemetry
+
+        monkeypatch.delenv("TELEMETRY_DISABLED", raising=False)
+        disable_third_party_telemetry()
+        assert os.environ["TELEMETRY_DISABLED"] == "1"

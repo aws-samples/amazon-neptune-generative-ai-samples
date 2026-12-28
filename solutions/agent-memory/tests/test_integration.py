@@ -52,10 +52,8 @@ class TestMem0Integration:
         demo.client.add("I love hiking in the mountains", user_id="integration_test_user")
 
         # Search for it
-        results = demo.client.search(
-            "outdoor activities", filters={"user_id": "integration_test_user"}
-        )
-        assert len(results) > 0
+        results = demo.client.search("outdoor activities", user_id="integration_test_user")
+        assert len(results["results"]) > 0
 
     @pytest.mark.asyncio
     async def test_mem0_reset(self):
@@ -66,10 +64,8 @@ class TestMem0Integration:
         demo.client.add("test memory", user_id="integration_test_reset_user")
         await demo.reset()
 
-        results = demo.client.search(
-            "test memory", filters={"user_id": "integration_test_reset_user"}
-        )
-        assert len(results) == 0
+        results = demo.client.search("test memory", user_id="integration_test_reset_user")
+        assert len(results["results"]) == 0
 
 
 class TestCogneeIntegration:
@@ -127,6 +123,7 @@ class TestGraphitiIntegration:
             source=EpisodeType.message,
             source_description="test message",
             reference_time=datetime.utcnow(),
+            group_id="integration_test_group",
         )
 
         results = await demo.client.search(

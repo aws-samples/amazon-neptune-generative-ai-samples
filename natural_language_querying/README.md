@@ -10,4 +10,4 @@ This repository contains example use cases, solutions, and integrations demonstr
 
 ## Contributions
 
-We welcome community contributions! See [CONTRIBUTING](CONTRIBUTING.md) for more information.
+We welcome community contributions! See [CONTRIBUTING](../CONTRIBUTING.md) for more information.

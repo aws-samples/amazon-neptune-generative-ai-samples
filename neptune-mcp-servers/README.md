@@ -24,9 +24,20 @@ A server that allows for running queries on Amazon Neptune.
 - Get the schema of the graph
 
 
-### [Neptune Memory Server](./neptune-memory/README.md)
+### [Neptune Memory Server](./neptune-memory/README.md) (Deprecated)
+
+> [!WARNING]
+> This server is deprecated and no longer maintained. Use
+> [Neptune Memory](https://github.com/aws/neptune-memory) (`aws/neptune-memory`) instead.
 
 A basic server implementation that provides a knowledge graph based persistent memory system running on Amazon Neptune.  This allows your applications to remember information about the user and interactions across chats.
+
+## Notebooks
+
+These notebooks use Strands Agents with the official [Amazon Neptune MCP Server](https://github.com/awslabs/mcp/tree/main/src/amazon-neptune-mcp-server) (`awslabs.amazon-neptune-mcp-server`), which they start with `uvx`:
+
+- [Getting started using Strands Agents and Neptune MCP](./notebooks/Getting%20started%20using%20Strands%20Agents%20and%20Neptune%20MCP.ipynb) builds a knowledge graph from Neptune documentation and answers questions over it.
+- [Strands Agents with Neptune MCP Exercise](./notebooks/Strands%20Agents%20with%20Neptune%20MCP%20Exercise.ipynb) uses an agent to check graph status, discover the schema and analyze graph data.
 
 ## Connecting to Neptune from a Local machine
 To connect to your Neptune instance the machine that your MCP server is running on needs to have access to reach your Neptune instance.

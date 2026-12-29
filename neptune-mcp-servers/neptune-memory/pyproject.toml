@@ -1,7 +1,7 @@
 [project]
 name = "neptune-memory-mcp-server"
 version = "0.0.9"
-description = "This is an MCP server that allows users for a persistent memory knowledge graph using Amazon Neptune"
+description = "Deprecated: use https://github.com/aws/neptune-memory instead. This is an MCP server that allows users for a persistent memory knowledge graph using Amazon Neptune"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

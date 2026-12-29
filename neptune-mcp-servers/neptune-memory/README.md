@@ -1,4 +1,9 @@
-# Amazon Neptune Memory MCP Server
+# Amazon Neptune Memory MCP Server (Deprecated)
+
+> [!WARNING]
+> **This server is deprecated and is no longer maintained.** Use
+> [Neptune Memory](https://github.com/aws/neptune-memory) (`aws/neptune-memory`) instead.
+> The code here is kept for reference only and will not receive new features or fixes.
 
 Model Context Protocol (MCP) server for providing memory to agents, stored in a knowledge graph against Amazon Neptune
 

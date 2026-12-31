@@ -9,6 +9,7 @@ from dotenv import load_dotenv
 from pydantic import BaseModel
 
 from graphiti_core import Graphiti
+from graphiti_core.cross_encoder.client import CrossEncoderClient
 from graphiti_core.driver.neptune_driver import NeptuneDriver
 from graphiti_core.embedder.client import EmbedderClient
 from graphiti_core.llm_client.client import LLMClient
@@ -219,6 +220,22 @@ class BedrockEmbedder(EmbedderClient):
         return embeddings
 
 
+class NoCrossEncoder(CrossEncoderClient):
+    """Stands in for the cross-encoder that Graphiti asks for.
+
+    Graphiti builds a default cross-encoder from an OpenAI client when none is given, which
+    needs an OpenAI key. Searches in this sample rank with reciprocal rank fusion, the
+    default, so no model is called. Asking for the cross-encoder reranker raises an error
+    that explains the options.
+    """
+
+    async def rank(self, query: str, passages: list[str]) -> list[tuple[str, float]]:
+        raise NotImplementedError(
+            "This sample has no cross-encoder reranker configured. Use the default reranker "
+            "(reciprocal rank fusion), or pass a CrossEncoderClient to Graphiti."
+        )
+
+
 class GraphitiDemo:
     """Wrapper over Graphiti for graph-based memory using Amazon Neptune
     with Amazon Bedrock as the LLM and embedding provider.
@@ -275,14 +292,6 @@ class GraphitiDemo:
         region = session.region_name or "us-east-1"
         embedder = BedrockEmbedder(region=region)
 
-        # Use the LLM-based reranker via litellm
-        from graphiti_core.cross_encoder.openai_reranker_client import OpenAIRerankerClient
-
-        cross_encoder = OpenAIRerankerClient(
-            client=llm_client,
-            config=llm_config,
-        )
-
         # graphiti-core 1.x takes an LLMRuntime instead of an llm_client.
         from graphiti_core.llm_client import LLMRuntime, LLMTransport
 
@@ -293,7 +302,7 @@ class GraphitiDemo:
             graph_driver=self.driver,
             llm_runtime=llm_runtime,
             embedder=embedder,
-            cross_encoder=cross_encoder,
+            cross_encoder=NoCrossEncoder(),
         )
         self.group_id = group_id
 

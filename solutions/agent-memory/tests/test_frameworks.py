@@ -223,6 +223,24 @@ class TestStrandsAgentAPI:
         assert callable(my_test_tool)
 
 
+class TestNoCrossEncoder:
+    """The sample passes Graphiti a cross-encoder that explains itself when used."""
+
+    def test_is_a_cross_encoder_client(self):
+        from graphiti_core.cross_encoder.client import CrossEncoderClient
+        from frameworks.graphiti_neptune import NoCrossEncoder
+
+        assert isinstance(NoCrossEncoder(), CrossEncoderClient)
+
+    def test_rank_explains_what_to_do(self):
+        import asyncio
+        import pytest
+        from frameworks.graphiti_neptune import NoCrossEncoder
+
+        with pytest.raises(NotImplementedError, match="reciprocal rank fusion"):
+            asyncio.run(NoCrossEncoder().rank("query", ["a", "b"]))
+
+
 class TestGraphitiBackendIndices:
     """GraphitiBackend creates the OpenSearch indexes before the first add or search."""
 

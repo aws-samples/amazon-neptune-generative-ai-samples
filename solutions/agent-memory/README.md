@@ -269,6 +269,7 @@ uv run pytest tests/ -m integration
 - Uses Neptune Analytics as a unified graph + vector store
 - Keeps each user's memories apart with a `user_id` filter (one shared graph)
 - Bedrock-native for both LLM and embedding operations
+- On Neptune Analytics, the `score` in Mem0 search results is a distance, so a lower value means closer. Results arrive nearest first, but a similarity threshold applied to `score` gives the wrong answer (see [mem0ai/mem0#7068](https://github.com/mem0ai/mem0/issues/7068))
 - Pinned to Mem0 1.x, which retains the Neptune `graph_store`. Mem0 2.x removed it and keeps only the Neptune Analytics vector store, so do not upgrade to 2.x
 
 ### Cognee
@@ -291,6 +292,7 @@ uv run pytest tests/ -m integration
 - Bedrock LLM via litellm (native SigV4 auth, no tokens or OpenAI-compatible endpoints)
 - Custom `BedrockEmbedder` for Titan Embed V2 (no OpenAI dependency)
 - Keeps users apart with a `group_id` per user
+- Search ranks with Graphiti's default reciprocal rank fusion. The sample passes a stand-in cross-encoder that raises a clear error if cross-encoder reranking is requested
 - The OpenSearch indexes are created on first use. The first add on an empty collection takes about a minute
 
 > **Notes on graphiti-core 1.x:**
